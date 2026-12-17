@@ -1,246 +1,205 @@
 package com.rutinas.android;
 
 import android.Manifest;
-import android.app.*;
+import android.app.Activity;
 import android.content.*;
-import android.content.pm.PackageManager;
-import android.graphics.Typeface;
+import android.content.pm.*;
 import android.os.*;
-import android.view.*;
-import android.widget.*;
+import android.provider.Settings;
+import android.webkit.*;
+import android.widget.Toast;
 import org.json.*;
+import java.util.*;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
 
 public final class MainActivity extends Activity {
     private Engine engine;
-    private LinearLayout content;
-    private int page;
-    private final String[] pages = {"Inicio", "Macros", "Plantillas", "Ajustes"};
-    private final BroadcastReceiver power = new BroadcastReceiver() {
-        @Override public void onReceive(Context context, Intent intent) {
-            engine.dispatch(Intent.ACTION_POWER_CONNECTED.equals(intent.getAction()) ? 1 : 2);
-            if (page == 0) show(0);
-        }
+    private WebView web;
+    static boolean visible;
+    private boolean loaded;
+    private final SharedPreferences.OnSharedPreferenceChangeListener listener = (prefs, key) -> {
+        if ("log".equals(key) || (key != null && key.startsWith("var:"))) refresh();
     };
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        engine = new Engine(this);
-        show(0);
-        IntentFilter filter = new IntentFilter(Intent.ACTION_POWER_CONNECTED);
-        filter.addAction(Intent.ACTION_POWER_DISCONNECTED);
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(power, filter, Context.RECEIVER_NOT_EXPORTED);
-        } else {
-            registerReceiver(power, filter);
-        }
+        engine = Engine.get(this);
+        getWindow().setStatusBarColor(0xff10151e);
+        getWindow().setNavigationBarColor(0xff151d28);
+        web = new WebView(this);
+        web.setBackgroundColor(0xff10151e);
+        web.getSettings().setJavaScriptEnabled(true);
+        web.getSettings().setAllowContentAccess(false);
+        web.getSettings().setBlockNetworkLoads(true);
+        web.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) { return true; }
+            @Override public void onPageFinished(WebView v, String url) {
+                loaded = true;
+                refresh();
+            }
+        });
+        web.addJavascriptInterface(new Bridge(), "Android");
+        setContentView(web);
+        web.loadUrl("file:///android_asset/index.html");
+        engine.store.registerOnSharedPreferenceChangeListener(listener);
     }
 
+    @Override public void onResume() {
+        super.onResume();
+        visible = true;
+        syncMonitor();
+        refresh();
+    }
+
+    private void syncMonitor() {
+        boolean needed = false;
+        JSONArray macros = engine.read("macros");
+        for (int i = 0; i < macros.length(); i++) {
+            JSONObject macro = macros.optJSONObject(i);
+            if (!macro.optBoolean("enabled")) continue;
+            JSONArray events = macro.optJSONArray("triggers");
+            for (int j = 0; j < events.length(); j++) {
+                String type = events.optJSONObject(j).optString("type");
+                if (!Arrays.asList("manual", "posted", "removed").contains(type)) needed = true;
+            }
+        }
+        Intent monitor = new Intent(this, Monitor.class);
+        if (needed && engine.active()) {
+            if (!Monitor.running && visible) startForegroundService(monitor);
+        } else stopService(monitor);
+    }
+
+    @Override protected void onPause() {
+        visible = false;
+        super.onPause();
+    }
     @Override protected void onDestroy() {
-        unregisterReceiver(power);
+        loaded = false;
+        engine.store.unregisterOnSharedPreferenceChangeListener(listener);
+        web.destroy();
         super.onDestroy();
     }
-
-    private int dp(int value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
-    }
-
-    private LinearLayout column() {
-        LinearLayout view = new LinearLayout(this);
-        view.setOrientation(LinearLayout.VERTICAL);
-        return view;
-    }
-
-    private void label(String text, int size) {
-        TextView view = new TextView(this);
-        view.setText(text);
-        view.setTextColor(0xfff4eee8);
-        view.setTextSize(size);
-        view.setPadding(0, dp(8), 0, dp(8));
-        if (size >= 20) view.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        content.addView(view);
-    }
-
-    private Button button(String title, Runnable action) {
-        Button button = new Button(this);
-        button.setAllCaps(false);
-        button.setText(title);
-        button.setOnClickListener(view -> action.run());
-        return button;
-    }
-
-    private void show(int destination) {
-        page = destination;
-        LinearLayout root = column();
-        int background = engine.store.getBoolean("amoled", false) ? 0xff000000 : 0xff201a22;
-        root.setBackgroundColor(background);
-        getWindow().setStatusBarColor(background);
-        getWindow().setNavigationBarColor(background);
-        ScrollView scroll = new ScrollView(this);
-        content = column();
-        content.setPadding(dp(22), dp(18), dp(22), dp(18));
-        scroll.addView(content);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        LinearLayout navigation = new LinearLayout(this);
-        for (int i = 0; i < pages.length; i++) {
-            int index = i;
-            Button tab = button(pages[i], () -> show(index));
-            tab.setTextColor(i == page ? 0xffffb788 : 0xffeee5ee);
-            tab.setPadding(0, 0, 0, 0);
-            navigation.addView(tab, new LinearLayout.LayoutParams(0, dp(56), 1));
-        }
-        root.addView(navigation);
-        setContentView(root);
-        label(page == 0 ? "Rutinas" : pages[page], 34);
-        switch (page) {
-            case 0:
-                content.addView(button("Crear macro", () -> edit(-1, null)));
-                label("Actividad reciente", 22);
-                JSONArray log = engine.read("log");
-                if (log.length() == 0) label("Aún no hay ejecuciones.", 16);
-                for (int i = 0; i < log.length(); i++) label(log.optString(i), 16);
-                break;
-            case 1:
-                content.addView(button("Nueva macro", () -> edit(-1, null)));
-                JSONArray macros = engine.read("macros");
-                if (macros.length() == 0) label("Guarda una macro o empieza con una plantilla.", 16);
-                for (int i = 0; i < macros.length(); i++) {
-                    JSONObject macro = macros.optJSONObject(i);
-                    int index = i;
-                    label(macro.optString("name"), 22);
-                    label(Engine.TRIGGERS[macro.optInt("trigger")] + " → " + Engine.ACTIONS[macro.optInt("action")], 16);
-                    Switch enabled = new Switch(this);
-                    enabled.setText("Activa");
-                    enabled.setChecked(macro.optBoolean("enabled"));
-                    enabled.setOnCheckedChangeListener((view, checked) -> {
-                        try { macro.put("enabled", checked); } catch (JSONException e) { throw new IllegalStateException(e); }
-                        persist(index, macro);
-                    });
-                    content.addView(enabled);
-                    content.addView(button("Editar", () -> edit(index, macro)));
-                    content.addView(button("Probar", () -> run(macro)));
-                }
-                break;
-            case 2:
-                template("Aviso de carga", "Notifica cuando conectas el cargador.", 1, 0);
-                template("Aviso al desconectar", "Vibra cuando desconectas el cargador.", 2, 1);
-                break;
-            case 3:
-                Switch amoled = new Switch(this);
-                amoled.setText("Negro AMOLED");
-                amoled.setChecked(engine.store.getBoolean("amoled", false));
-                amoled.setOnCheckedChangeListener((view, checked) -> {
-                    engine.store.edit().putBoolean("amoled", checked).apply();
-                    show(3);
-                });
-                content.addView(amoled);
-                label("Historial de ejecuciones", 22);
-                for (int limit : new int[]{20, 50, 100}) {
-                    content.addView(button(limit + " entradas" + (engine.store.getInt("limit", 20) == limit ? " ✓" : ""), () -> {
-                        JSONArray history = engine.read("log");
-                        while (history.length() > limit) history.remove(history.length() - 1);
-                        engine.store.edit().putInt("limit", limit).putString("log", history.toString()).apply();
-                        show(3);
-                    }));
-                }
-                break;
-        }
-    }
-
-    private void template(String name, String description, int trigger, int action) {
-        label(name, 22);
-        label(description, 16);
-        content.addView(button("Usar plantilla", () -> edit(-1, macro(name, description, trigger, action, 0, true))));
-    }
-
-    private JSONObject macro(String name, String message, int trigger, int action, int condition, boolean enabled) {
-        try {
-            return new JSONObject().put("name", name).put("message", message).put("trigger", trigger)
-                .put("action", action).put("condition", condition).put("enabled", enabled);
-        } catch (JSONException e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
-    private Spinner choice(LinearLayout parent, String title, String[] options, int index) {
-        TextView label = new TextView(this);
-        label.setText(title);
-        label.setPadding(0, dp(12), 0, dp(4));
-        parent.addView(label);
-        Spinner spinner = new Spinner(this);
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, options);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        spinner.setAdapter(adapter);
-        spinner.setSelection(index);
-        parent.addView(spinner);
-        return spinner;
-    }
-
-    private void edit(int index, JSONObject initial) {
-        JSONObject existing = initial == null ? new JSONObject() : initial;
-        LinearLayout fields = column();
-        fields.setPadding(dp(22), 0, dp(22), dp(12));
-        EditText name = new EditText(this);
-        name.setHint("Nombre de la macro");
-        name.setSingleLine();
-        name.setText(existing.optString("name"));
-        fields.addView(name);
-        Spinner trigger = choice(fields, "Disparador", Engine.TRIGGERS, existing.optInt("trigger"));
-        Spinner action = choice(fields, "Acción", Engine.ACTIONS, existing.optInt("action"));
-        Spinner condition = choice(fields, "Restricción", Engine.CONDITIONS, existing.optInt("condition"));
-        EditText message = new EditText(this);
-        message.setHint("Mensaje de la notificación");
-        message.setText(existing.optString("message"));
-        fields.addView(message);
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(fields);
-        AlertDialog.Builder builder = new AlertDialog.Builder(this)
-            .setTitle(index < 0 ? "Nueva macro" : "Editar macro").setView(scroll)
-            .setNegativeButton("Cancelar", null).setPositiveButton("Guardar", null);
-        if (index >= 0) builder.setNeutralButton("Eliminar", (dialog, which) ->
-            new AlertDialog.Builder(this).setMessage("¿Eliminar esta macro?")
-                .setNegativeButton("Cancelar", null).setPositiveButton("Eliminar", (confirm, selected) -> {
-                    persist(index, null);
-                    show(1);
-                }).show());
-        AlertDialog dialog = builder.show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-            String title = name.getText().toString().trim();
-            if (title.isEmpty()) {
-                name.setError("Escribe un nombre");
-                return;
-            }
-            int selectedAction = action.getSelectedItemPosition();
-            persist(index, macro(title, message.getText().toString(), trigger.getSelectedItemPosition(),
-                selectedAction, condition.getSelectedItemPosition(), existing.optBoolean("enabled", true)));
-            dialog.dismiss();
-            show(1);
-            if (selectedAction == 0) notificationPermission();
+    @Override public void onBackPressed() {
+        web.evaluateJavascript("back()", result -> {
+            if (!"true".equals(result)) finish();
         });
     }
 
-    private void persist(int index, JSONObject macro) {
-        JSONArray macros = engine.read("macros");
+    private boolean hasNotificationAccess() {
+        ComponentName component = new ComponentName(this, NotificationEvents.class);
+        if (Build.VERSION.SDK_INT >= 27)
+            return engine.notifications.isNotificationListenerAccessGranted(component);
+        String enabled = Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
+        return enabled != null && Arrays.asList(enabled.split(":")).contains(component.flattenToString());
+    }
+
+    private void refresh() {
+        if (!loaded || !visible) return;
         try {
-            if (index < 0) macros.put(macro);
-            else if (macro == null) macros.remove(index);
-            else macros.put(index, macro);
-        } catch (JSONException e) {
-            throw new IllegalStateException(e);
-        }
-        engine.store.edit().putString("macros", macros.toString()).apply();
+            JSONObject data = new JSONObject();
+            JSONObject vars = new JSONObject(), results = new JSONObject();
+            for (Map.Entry<String,?> entry : engine.store.getAll().entrySet()) {
+                String key = entry.getKey();
+                if (key.startsWith("var:")) vars.put(key.substring(4), entry.getValue());
+                if (key.startsWith("result:")) results.put(key.substring(7), entry.getValue());
+            }
+            data.put("vars", vars).put("results", results).put("macros", engine.read("macros"))
+                .put("log", engine.read("log")).put("active", engine.active())
+                .put("limit", engine.store.getInt("limit",20))
+                .put("amoled", engine.store.getBoolean("amoled",false))
+                .put("notify", engine.notifications.areNotificationsEnabled())
+                .put("access", hasNotificationAccess());
+            web.evaluateJavascript("update(" + data + ")", null);
+        } catch (JSONException e) { throw new IllegalStateException(e); }
     }
 
-    private boolean notificationPermission() {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
-            return false;
-        }
-        return true;
+    private void message(String text) {
+        Toast.makeText(this, text, Toast.LENGTH_LONG).show();
     }
 
-    private void run(JSONObject macro) {
-        if (macro.optInt("action") == 0 && !notificationPermission()) return;
-        Toast.makeText(this, engine.run(macro), Toast.LENGTH_SHORT).show();
+    @Override protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (result != RESULT_OK || data == null || data.getData() == null) return;
+        try {
+            if (code == 10) {
+                try (OutputStream out = getContentResolver().openOutputStream(data.getData(), "wt")) {
+                    out.write(engine.read("macros").toString(2).getBytes(StandardCharsets.UTF_8));
+                }
+                message("Macros exportadas");
+            } else if (code == 11) {
+                ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+                try (InputStream in = getContentResolver().openInputStream(data.getData())) {
+                    byte[] bytes = new byte[8192];
+                    int length;
+                    while ((length = in.read(bytes)) != -1) {
+                        if (buffer.size() + length > 1024 * 1024) throw new IOException();
+                        buffer.write(bytes, 0, length);
+                    }
+                }
+                String json = buffer.toString("UTF-8");
+                web.evaluateJavascript("restoreMacros(" + JSONObject.quote(json) + ")", null);
+            }
+        } catch (Exception error) {
+            message("Revisa el archivo y los permisos. Tamaño máximo de importación 1 MB.");
+        }
+    }
+
+    public final class Bridge {
+        @JavascriptInterface public String apps() {
+            Intent query = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+            PackageManager pm = getPackageManager();
+            Map<String,String> apps = new HashMap<>();
+            for (ResolveInfo info : pm.queryIntentActivities(query, 0)) {
+                String pkg = info.activityInfo.packageName;
+                if (!pkg.equals(getPackageName())) apps.put(pkg, info.loadLabel(pm).toString());
+            }
+            return new JSONObject(apps).toString();
+        }
+
+        @JavascriptInterface public void send(String command, String value) {
+            runOnUiThread(() -> {
+                try {
+                    switch (command) {
+                        case "export":
+                            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                                .addCategory(Intent.CATEGORY_OPENABLE).setType("application/json")
+                                .putExtra(Intent.EXTRA_TITLE, "rutinas.json"), 10);
+                            break;
+                        case "import":
+                            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                                .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 11);
+                            break;
+                        case "macros": engine.save(new JSONArray(value)); syncMonitor(); break;
+                        case "test": engine.test(value); break;
+                        case "access": startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)); break;
+                        case "notify":
+                            if (Build.VERSION.SDK_INT >= 33 && !engine.notifications.areNotificationsEnabled()
+                                && !engine.store.getBoolean("asked", false)) {
+                                engine.store.edit().putBoolean("asked",true).apply();
+                                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
+                            } else startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+                            break;
+                        case "active":
+                            engine.store.edit().putBoolean(command, Boolean.parseBoolean(value)).apply();
+                            syncMonitor();
+                            break;
+                        case "amoled": engine.store.edit().putBoolean(command, Boolean.parseBoolean(value)).apply(); break;
+                        case "limit":
+                            int limit = Integer.parseInt(value);
+                            JSONArray log = engine.read("log");
+                            while (log.length() > limit) log.remove(log.length()-1);
+                            engine.store.edit().putInt("limit",limit).putString("log", log.toString()).apply();
+                            break;
+                        case "reset": engine.store.edit().putInt("var:" + value,0).apply(); break;
+                        case "clear": engine.store.edit().remove("log").apply(); break;
+                    }
+                    refresh();
+                } catch (Exception ex) {
+                    Toast.makeText(MainActivity.this, "No se pudo completar la operación", Toast.LENGTH_LONG).show();
+                }
+            });
+        }
     }
 }
