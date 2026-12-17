@@ -6,6 +6,12 @@ import android.os.*;
 
 public final class Monitor extends Service {
     static boolean running;
+
+    static void start(Context context, Engine engine) {
+        if (running) return;
+        try { context.startForegroundService(new Intent(context, Monitor.class)); }
+        catch (RuntimeException e) { engine.record("Sistema","Android rechazó el inicio en segundo plano. Abre Rutinas."); }
+    }
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             Engine engine = Engine.get(context);
@@ -44,6 +50,7 @@ public final class Monitor extends Service {
             if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, RECEIVER_NOT_EXPORTED);
             else registerReceiver(receiver, filter);
             running = true;
+            engine.record("Sistema", "Servicio de automatización activo");
         }
         return START_STICKY;
     }
@@ -51,6 +58,7 @@ public final class Monitor extends Service {
     @Override public void onDestroy() {
         if (running) unregisterReceiver(receiver);
         running = false;
+        Engine.get(this).record("Sistema","Servicio de automatización detenido");
         super.onDestroy();
     }
 

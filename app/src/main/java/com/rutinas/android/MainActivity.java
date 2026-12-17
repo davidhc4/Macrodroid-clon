@@ -53,7 +53,7 @@ public final class MainActivity extends Activity {
     }
 
     private void syncMonitor() {
-        boolean needed = false;
+        boolean needed = engine.aris.armed();
         JSONArray macros = engine.read("macros");
         for (int i = 0; i < macros.length(); i++) {
             JSONObject macro = macros.optJSONObject(i);
@@ -66,7 +66,7 @@ public final class MainActivity extends Activity {
         }
         Intent monitor = new Intent(this, Monitor.class);
         if (needed && engine.active()) {
-            if (!Monitor.running && visible) startForegroundService(monitor);
+            if (visible) Monitor.start(this, engine);
         } else stopService(monitor);
     }
 
@@ -109,7 +109,13 @@ public final class MainActivity extends Activity {
                 .put("limit", engine.store.getInt("limit",20))
                 .put("amoled", engine.store.getBoolean("amoled",false))
                 .put("notify", engine.notifications.areNotificationsEnabled())
-                .put("access", hasNotificationAccess());
+                .put("access", hasNotificationAccess())
+                .put("connected",NotificationEvents.connected()).put("monitor",Monitor.running)
+                .put("morning",engine.aris.armed()).put("running",engine.aris.running())
+                .put("mail",engine.hasMailMonitor()).put("voices",engine.read("voices"))
+                .put("voice",engine.store.getString("voice",""))
+                .put("salutation",engine.store.getString("salutation",""))
+                .put("playlist",engine.store.getString("playlist",""));
             web.evaluateJavascript("update(" + data + ")", null);
         } catch (JSONException e) { throw new IllegalStateException(e); }
     }
@@ -161,6 +167,22 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> {
                 try {
                     switch (command) {
+                        case "morning":
+                            boolean enabled = Boolean.parseBoolean(value);
+                            engine.store.edit().putBoolean("morning",enabled).apply();
+                            if (!enabled && engine.aris.running()) engine.aris.stop("Protocolo pausado");
+                            engine.aris.log(enabled ? "Morning Protocol activado" : "Morning Protocol desactivado");
+                            syncMonitor();
+                            break;
+                        case "preview": engine.aris.start(true); break;
+                        case "stop": engine.aris.stop("Cancelado por el usuario"); break;
+                        case "profile":
+                            JSONObject profile = new JSONObject(value);
+                            String playlist = profile.optString("playlist");
+                            if (!playlist.matches("[a-zA-Z0-9_-]{0,150}")) return;
+                            engine.store.edit().putString("salutation",profile.optString("salutation"))
+                                .putString("playlist",playlist).putString("voice",profile.optString("voice")).apply();
+                            break;
                         case "export":
                             startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
                                 .addCategory(Intent.CATEGORY_OPENABLE).setType("application/json")
@@ -183,6 +205,7 @@ public final class MainActivity extends Activity {
                             break;
                         case "active":
                             engine.store.edit().putBoolean(command, Boolean.parseBoolean(value)).apply();
+                            if (!engine.active() && engine.aris.running()) engine.aris.stop("Automatización pausada");
                             syncMonitor();
                             break;
                         case "amoled": engine.store.edit().putBoolean(command, Boolean.parseBoolean(value)).apply(); break;
@@ -192,7 +215,11 @@ public final class MainActivity extends Activity {
                             while (log.length() > limit) log.remove(log.length()-1);
                             engine.store.edit().putInt("limit",limit).putString("log", log.toString()).apply();
                             break;
-                        case "reset": engine.store.edit().putInt("var:" + value,0).apply(); break;
+                        case "reset":
+                            SharedPreferences.Editor edit = engine.store.edit().putInt("var:" + value,0);
+                            if (Protocol.COUNT.equals(value)) edit.putLong("mailReset",SystemClock.elapsedRealtime());
+                            edit.apply();
+                            break;
                         case "clear": engine.store.edit().remove("log").apply(); break;
                     }
                     refresh();

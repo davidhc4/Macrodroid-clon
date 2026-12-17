@@ -468,3 +468,72 @@ label.row {
     width: 35px;
   }
 }
+.entry {
+  padding: 5px 14px;
+}
+.dawn {
+  position: relative;
+  background:
+    radial-gradient(
+      circle at 92% 88%,
+      #f2af70 0 7%,
+      #875860 7.5% 14%,
+      #584159 14.5% 23%,
+      transparent 23.5%
+    ),
+    linear-gradient(130deg, #213253, #322947);
+  padding: 20px;
+}
+.dawn .row:first-child {
+  font-size: 11px;
+  letter-spacing: 2px;
+  color: #c5d5ee;
+  font-weight: 600;
+}
+.dawn h2 {
+  font-size: 25px;
+  margin: 17px 0 2px;
+}
+.dawn small {
+  color: #dee5fc;
+}
+.dawn .row:last-child {
+  margin-top: 20px;
+}
+.dawn .primary {
+  min-height: 44px;
+  font-size: 14px;
+}
+.dawn .secondary {
+  background: #222639;
+}
+.modules {
+  padding: 0 16px;
+}
+.module {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 14px 0;
+}
+.module + .module {
+  border-top: 1px solid var(--line);
+}
+.module small {
+  margin-top: 3px;
+}
+.glyph {
+  color: var(--mint);
+}
+.module:nth-child(n + 5) .glyph {
+  color: var(--blue);
+}
+.indicator {
+  border-radius: 50%;
+  width: 8px;
+  height: 8px;
+  background: var(--line);
+}
+.indicator.lit {
+  background: var(--mint);
+}

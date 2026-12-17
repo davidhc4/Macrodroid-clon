@@ -16,6 +16,7 @@ final class Engine {
         return instance;
     }
 
+    final Morning aris;
     final Context context;
     final SharedPreferences store;
     final Handler handler = new Handler(Looper.getMainLooper());
@@ -31,6 +32,7 @@ final class Engine {
         store = context.getSharedPreferences("rutinas", Context.MODE_PRIVATE);
         notifications = context.getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(new NotificationChannel("runs", "Acciones", NotificationManager.IMPORTANCE_DEFAULT));
+        aris = new Morning(this);
         JSONArray macros = read("macros");
         try {
             for (int i = 0; i < macros.length(); i++) {
@@ -63,19 +65,43 @@ final class Engine {
 
     boolean active() { return store.getBoolean("active", true); }
 
+    boolean hasMailMonitor() {
+        for (LogicGraph.LogicNode root : graph.initialNodes()) {
+            if (root.active && isMailMonitor(root.script)) return true;
+        }
+        return false;
+    }
+
+    private boolean isMailMonitor(ScriptStructure script) {
+        if (!"posted".equals(script.block.optString("type")) ||
+            !Protocol.GMAIL.equals(script.block.optString("app"))) return false;
+        JSONArray actions = script.macro.optJSONArray("actions");
+        for (int i=0; i<actions.length(); i++) {
+            JSONObject action = actions.optJSONObject(i);
+            if ("add".equals(action.optString("type")) && Protocol.COUNT.equals(action.optString("key"))) return true;
+        }
+        return false;
+    }
+
     void dispatch(String type) { dispatch(type, null); }
 
     void dispatch(String type, NotificationEvents.Event event) {
         if (!active()) return;
         Set<String> executed = new HashSet<>();
+        boolean mailCounted = false;
         for (LogicGraph.LogicNode root : graph.initialNodes()) {
             JSONObject block = root.script.block;
             if (!root.active || !type.equals(block.optString("type"))) continue;
+            boolean mail = event != null && Protocol.GMAIL.equals(event.app) && isMailMonitor(root.script);
+            if (mail && !Protocol.eligibleMail(event.repeated, event.ongoing, mailCounted)) continue;
             if (event != null && !event.matches(block)) continue;
             if (type.equals("time") && !clock().equals(block.optString("value"))) continue;
             String id = root.script.macro.optString("id");
-            if (executed.add(id) && checkAndSetCooldown(id, root.script.macro.optInt("cooldown")))
+            if (executed.add(id) && checkAndSetCooldown(id, root.script.macro.optInt("cooldown"))) {
+                int before = aris.count();
                 advance(root);
+                if (mail && aris.count()!=before) mailCounted=true;
+            }
         }
     }
 
@@ -174,6 +200,7 @@ final class Engine {
                     .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(macro.optString("name"))
                     .setContentText(expand(value)).setAutoCancel(true).build());
                 break;
+            case "record": record("Usuario · " + macro.optString("name"), expand(value)); break;
             case "toast": Toast.makeText(context, expand(value), Toast.LENGTH_LONG).show(); break;
             case "say": speak(expand(value)); break;
             case "vibrate":
@@ -227,9 +254,15 @@ final class Engine {
     }
 
     void log(JSONObject macro, String result) {
+        store.edit().putString("result:" + macro.optString("id"), result).apply();
+        record(macro.optString("name"), result);
+    }
+
+    void record(String source, String result) {
+        String stamp = new java.text.SimpleDateFormat("dd/MM HH:mm:ss", Locale.US).format(new Date());
         JSONArray log = read("log");
-        JSONArray updated = new JSONArray().put(clock() + " · " + macro.optString("name") + " — " + result);
+        JSONArray updated = new JSONArray().put(stamp + " · " + source + " — " + result);
         for (int i = 0; i < log.length() && i < store.getInt("limit", 20)-1; i++) updated.put(log.optString(i));
-        store.edit().putString("log", updated.toString()).putString("result:" + macro.optString("id"), result).apply();
+        store.edit().putString("log", updated.toString()).apply();
     }
 }

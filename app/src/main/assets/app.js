@@ -29,6 +29,7 @@ const catalog = {
     add: ['Incrementar variable', 'plus'],
     set: ['Asignar variable', 'variable'],
     wait: ['Esperar', 'timer'],
+    record: ['Registrar evento', 'history'],
     say: ['Leer en voz alta', 'speech'],
     volume: ['Volumen multimedia', 'volume-2'],
     launch: ['Abrir aplicación', 'app-window'],
@@ -47,7 +48,7 @@ const catalog = {
 const Gmail = 'com.google.android.gm';
 const presets = [
   [
-    'Contador de Gmail',
+    'A.R.I.S. Intelligence - Mail Monitor',
     'Correo',
     { type: 'posted', app: Gmail, appName: 'Gmail' },
     [{ type: 'add', key: 'intelligence_mail_count', value: '1' }],
@@ -161,6 +162,69 @@ function back() {
   else return false;
   return true;
 }
+function arisPanel() {
+  const status = !state.active
+    ? 'Rutinas en pausa'
+    : !state.morning
+      ? 'Desactivado'
+      : !state.access
+        ? 'Falta acceso'
+        : !state.connected
+          ? 'Sin conexión al Reloj'
+          : !state.monitor
+            ? 'Servicio detenido'
+            : 'En espera';
+  const count = Number(state.vars.intelligence_mail_count || 0);
+  const profile = state.salutation ? 'Señor ' + state.salutation : 'Personalizar saludo';
+  const statusRow = (key, title, sub, ready) =>
+    `<div class="module"><span class="glyph">${icon(key)}</span><span class="grow"><b>${title}</b><small>${escapeText(sub)}</small></span><span class="indicator ${ready ? 'lit' : ''}"></span></div>`;
+  return `<section class="panel dawn">
+    <div class="row"><span class="grow">AVALON  /  A.R.I.S.</span>${toggle('morning', state.morning)}</div>
+    <h2>Morning Protocol</h2><small>${state.running ? 'En curso' : status}</small>
+    <div class="row">${state.running ? button('stop', icon('circle-pause') + 'Detener', 'danger') : button('preview', icon('play') + 'Probar voz e informe', 'primary')}
+    ${square('profile', 'sliders-horizontal', 'Perfil de voz y música', 'secondary')}</div></section>
+    ${!state.active ? button('power', 'Reanudar Rutinas', 'secondary full') : ''}
+    ${!state.access ? item('access', 'bell', 'Permitir lectura de notificaciones', 'Android necesita este acceso para Reloj y Gmail', 'triggers') : !state.connected ? item('access', 'bell-off', 'Reconectar notificaciones', 'Desactiva y vuelve a activar el acceso de Rutinas', 'triggers') : ''}
+    ${!state.notify ? item('notify', 'message-square', 'Permitir avisos de Rutinas', 'Servicio activo y acceso a la música') : ''}
+    ${heading('Módulos', more('go:log', 'Registro'))}
+    <div class="panel modules">
+      ${statusRow('alarm-clock', 'Awakening', state.connected ? 'Reloj conectado · espera de 2 s' : 'Esperando conexión', state.connected && state.morning && state.active)}
+      ${statusRow('clock-3', 'Chronos', 'Hora y fecha del teléfono', true)}
+      ${statusRow('battery-charging', 'Pulse', 'Carga, temperatura y estado', true)}
+      ${statusRow('sun', 'Atmosphere', 'Fusagasugá · Open-Meteo', true)}
+      ${statusRow('bell', 'Intelligence', state.mail ? count + ' avisos de Gmail acumulados' : 'Monitor de Gmail inactivo', state.mail && state.connected && state.active)}
+      ${statusRow('audio-lines', 'Soundtrack', state.playlist ? 'YouTube Music · experimental' : 'Sin playlist', state.playlist)}
+    </div>
+    ${item('mail', 'variable', 'Intelligence · Mail Monitor', state.mail ? 'Editar filtros y acciones' : 'Configurar el contador de Gmail', 'purple')}
+    ${item('profile', 'speech', profile, 'Español de España · Tono 40 · Velocidad 45', 'conditions')}
+    ${item('go:log', 'activity', 'Registro de eventos', state.log[0] || 'Aún no hay eventos')}
+    <small>La prueba conserva el contador y omite la música. Para detectar la alarma con la pantalla bloqueada, activa el inicio automático y la batería sin restricciones en HyperOS.</small>`;
+}
+function profileEditor() {
+  const voices = { auto: 'Voz 7 si está disponible' };
+  (state.voices || []).forEach((name, i) => (voices[name] = i + 1 + ' · ' + name));
+  if (state.voice && !voices[state.voice]) voices[state.voice] = state.voice;
+  modal(
+    'Voz y música',
+    input('salutation', 'Nombre después de «señor»', state.salutation, 'text', 'maxlength="40"') +
+      select('voice', 'Español de España', voices, state.voice || 'auto') +
+      '<small>Prueba el informe para cargar las voces locales. La numeración depende del motor de Android.</small>' +
+      input('playlist', 'Enlace de YouTube Music o ID de playlist', state.playlist) +
+      '<small>Opcional. Al terminar el informe real se solicitará la reproducción si la sesión lo permite y aparecerá un aviso con acceso a la lista.</small>' +
+      button('saveprofile', 'Guardar perfil', 'primary'),
+  );
+}
+function openMail() {
+  const index = state.macros.findIndex(
+    (m) =>
+      m.triggers.some((t) => t.type === 'posted' && t.app === Gmail) &&
+      m.actions.some((a) => a.type === 'add' && a.key === 'intelligence_mail_count'),
+  );
+  if (index < 0) return edit(-1, presets[0]);
+  edit(index);
+  if (!draft.enabled) toast('Esta macro está pausada. Actívala en Macros.');
+}
+
 function render() {
   if (draft) return editor();
   nav.hidden = false;
@@ -168,7 +232,8 @@ function render() {
     .map(([id, [name, key]]) => button('go:' + id, icon(key) + name, page === id ? 'selected' : ''))
     .join('');
   const titles = {
-    log: 'Actividad',
+    aris: 'A.R.I.S.',
+    log: 'Registro de eventos',
     vars: 'Variables globales',
     home: 'Rutinas',
     macros: 'Macros',
@@ -190,6 +255,7 @@ function render() {
     main.innerHTML += `<div class="panel hero">${icon('zap')}<h2>${count} ${count === 1 ? 'macro' : 'macros'}</h2>
       <small>${state.active ? (state.macros.length ? 'Activas de un total de ' + state.macros.length : 'Crea tu primera automatización') : 'Automatización en pausa'}</small>
       ${button('new', icon('plus') + 'Crear macro', 'primary')}</div>
+      <div class="panel entry">${item('go:aris', 'alarm-clock', 'A.R.I.S. Morning Protocol', state.running ? 'En curso' : state.morning ? 'Configurar y revisar el registro' : 'Configurar el despertar por voz', 'conditions')}</div>
       ${heading('Accesos rápidos')}<div class="grid">${[
         ['go:vars', 'variable', 'Variables', 'purple'],
         ['go:log', 'activity', 'Actividad', 'actions'],
@@ -200,6 +266,8 @@ function render() {
         .join('')}</div>
       ${heading('Ejecución rápida', more('go:macros', 'Ver todas'))}
       <div class="panel">${state.macros.length ? state.macros.map((m, i) => item('run:' + i, 'play', m.name, m.enabled ? 'Probar acciones' : 'Prueba manual · desactivada', 'conditions')).join('') : item('preset:0', 'bell', 'Contador de Gmail', 'Configurar desde una plantilla')}</div>`;
+  } else if (page === 'aris') {
+    main.innerHTML += arisPanel();
   } else if (page === 'vars') {
     main.innerHTML +=
       Object.entries(state.vars)
@@ -223,7 +291,7 @@ function render() {
       ${heading('Copias de seguridad')}<div class="panel">
       ${item('export', 'download', 'Exportar macros', 'Guardar en formato JSON', 'conditions')}
       ${item('import', 'upload', 'Importar macros', 'Se añaden desactivadas', 'purple')}</div>
-      <small>Rutinas 0.2.0 · Motor adaptado de Easer<br>GPL v3 o posterior · Iconos Lucide</small>`;
+      <small>Rutinas 0.3.0 · Motor adaptado de Easer<br>GPL v3 o posterior · Iconos Lucide</small>`;
   } else {
     main.innerHTML += `<input id="query" type="search" placeholder="Buscar por nombre o categoría" value="${escapeText(query)}"><div class="chips"></div><div id="list"></div>`;
     list();
@@ -449,7 +517,7 @@ function configure(group, index, type) {
       'required min="-2147483648" max="2147483647"',
     );
   }
-  if (['say', 'toast', 'notify'].includes(type)) {
+  if (['say', 'toast', 'notify', 'record'].includes(type)) {
     fields += input('value', 'Texto', block.value, 'text', 'required maxlength="500"');
     fields +=
       '<small>Usa {hora} o el nombre de una variable entre llaves, por ejemplo {contador}.</small>';
@@ -508,6 +576,46 @@ document.addEventListener('click', (e) => {
   const index = Number(arg),
     pos = Number(param);
   switch (cmd) {
+    case 'mail':
+      openMail();
+      break;
+    case 'profile':
+      profileEditor();
+      break;
+    case 'saveprofile': {
+      let id = $('#playlist').value.trim();
+      if (id.startsWith('https://')) {
+        try {
+          const url = new URL(id);
+          if (!['music.youtube.com', 'www.youtube.com', 'youtube.com'].includes(url.hostname))
+            throw Error();
+          id = url.searchParams.get('list') || '!';
+        } catch {
+          return toast('Revisa el enlace de la playlist');
+        }
+      }
+      if (!/^[a-zA-Z0-9_-]{0,150}$/.test(id)) return toast('Usa el enlace o ID de la playlist');
+      const voice = $('#voice').value;
+      send(
+        'profile',
+        JSON.stringify({
+          salutation: $('#salutation').value.trim(),
+          voice: voice === 'auto' ? '' : voice,
+          playlist: id,
+        }),
+      );
+      closeSheet();
+      toast('Perfil guardado');
+      break;
+    }
+    case 'morning':
+      send('morning', !state.morning);
+      break;
+    case 'preview':
+    case 'stop':
+      send(cmd);
+      break;
+
     case 'go':
       go(arg);
       break;
@@ -661,7 +769,8 @@ function restoreMacros(json) {
                 (b.type === 'wait' ? number >= 1 && number <= 3600 : number >= 0 && number <= 100),
             );
           }
-          if (['launch', 'toast', 'say', 'time', 'range'].includes(b.type)) requireValid(block.value);
+          if (['launch', 'toast', 'say', 'record', 'time', 'range'].includes(b.type))
+            requireValid(block.value);
           if (b.type === 'range') requireValid(block.end);
           return block;
         });
